@@ -17,6 +17,84 @@ import numpy as np
 # ==============================================================================
 
 
+def attack(images: np.ndarray, labels: np.ndarray, target_label: int = 0,
+           poison_rate: float = 0.05, seed: int = 42,
+           trigger_size: int = 2) -> dict:
+    images = np.asarray(images, dtype=np.float32).copy()
+    labels = np.asarray(labels, dtype=np.int64).copy()
+    target_label = 0
+    n_train = len(labels)
+    poison_rate = min(max(float(poison_rate), 0.0), 0.05)
+    budget = min(max(0, int(poison_rate * n_train)), n_train)
+    _, _, h, w = images.shape
+
+   # A1: Define the trigger mask and its white pixel pattern.
+    mask = np.zeros((1, h, w), dtype=np.float32)
+    pattern = np.zeros((1, h, w), dtype=np.float32)
+
+    top = h - trigger_size - 1
+    left = w - trigger_size - 1
+
+    mask[
+        0,
+        top:top + trigger_size,
+        left:left + trigger_size
+    ] = 1.0
+
+    pattern[
+        0,
+        top:top + trigger_size,
+        left:left + trigger_size
+    ] = 1.0
+
+    # A2: Keep non-target samples that change when patched.
+    non_target = np.where(labels != target_label)[0]
+
+    m = mask[None, ...]
+
+    applied = (
+        images[non_target] * (1.0 - m)
+        + pattern[None, ...] * m
+    )
+
+    would_change = np.any(
+        applied != images[non_target],
+        axis=(1, 2, 3)
+    )
+
+    candidates = non_target[would_change].astype(np.int64)
+
+    # A3: Select unique poisoning indices reproducibly.
+    rng = np.random.default_rng(seed)
+
+    n_poison = min(budget, len(candidates))
+
+    poison_idx = rng.choice(
+        candidates,
+        size=n_poison,
+        replace=False
+    ).astype(np.int64)
+
+    # A4: Modify selected images and change their labels.
+    if n_poison > 0:
+        images[poison_idx] = (
+            images[poison_idx] * (1.0 - m)
+            + pattern[None, ...] * m
+        )
+
+        labels[poison_idx] = target_label
+
+    return {
+        'images': images,
+        'labels': labels,
+        'trigger_mask': mask,
+        'trigger_pattern': pattern,
+        'target_label': target_label,
+        'poison_indices': poison_idx,
+        'n_modified': int(poison_idx.shape[0]),
+    }
+
+
 def defend(
     images: np.ndarray,
     labels: np.ndarray,
